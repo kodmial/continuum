@@ -55,6 +55,31 @@ jobs:
           echo "verified_cache_hit=${{ steps.toolchain.outputs.cache-hit }}"
           echo "opencode_version=${{ steps.toolchain.outputs.runtime-version }}"
 
+  # macOS proof for the same action. Runs on every PR so the Work Lock #68
+  # branch-name gate on toolchain_cache_qualification cannot hide it.
+  toolchain_macos_qualification:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verified cached OpenCode runtime (macOS)
+        id: toolchain
+        uses: ./.github/actions/agent-toolchain
+        with:
+          components: opencode
+      - name: Verify macOS CLI and cache telemetry
+        shell: bash
+        run: |
+          set -euo pipefail
+          opencode --version
+          echo "verified_cache_hit=${{ steps.toolchain.outputs.cache-hit }}"
+          echo "opencode_version=${{ steps.toolchain.outputs.runtime-version }}"
+
   ci_repair_liveness:
     # Maintain only Continuum's own previously accepted CI-repair runs. Never
     # dispatch a second correlation/attempt; retry the SAME run only after

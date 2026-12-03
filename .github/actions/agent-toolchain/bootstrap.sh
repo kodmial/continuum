@@ -31,8 +31,9 @@ sha256_check_stream() {
   fi
 }
 sha256_stamp() {
-  local file="$1" stamp="$2" name="$3"
-  printf '%s  %s\n' "$(sha256_digest "$file")" "$name" > "$stamp"
+  local file="$1" stamp="$2" name="$3" digest
+  digest="$(sha256_digest "$file")" || return 1
+  printf '%s  %s\n' "$digest" "$name" > "$stamp"
 }
 valid_bin() {
   local binary="$1" stamp="$2" version="$3"
@@ -56,8 +57,8 @@ if [[ "$CONTINUUM_COMPONENTS" == opencode || "$CONTINUUM_COMPONENTS" == both ]];
     case "$RUNNER_OS/$RUNNER_ARCH" in
       Linux/X64) asset="opencode-linux-x64.tar.gz" ;;
       Linux/ARM64) asset="opencode-linux-arm64.tar.gz" ;;
-      Darwin/X64) asset="opencode-darwin-x64.zip" ;;
-      Darwin/ARM64) asset="opencode-darwin-arm64.zip" ;;
+      macOS/X64) asset="opencode-darwin-x64.zip" ;;
+      macOS/ARM64) asset="opencode-darwin-arm64.zip" ;;
       *) echo "::error::Unsupported OpenCode platform" >&2; exit 2 ;;
     esac
     tag="v$CONTINUUM_OPENCODE_VERSION"
@@ -65,7 +66,8 @@ if [[ "$CONTINUUM_COMPONENTS" == opencode || "$CONTINUUM_COMPONENTS" == both ]];
     metadata="$(mktemp)"
     archive="$(mktemp)"
     sums="$(mktemp)"
-    trap 'rm -f "$metadata" "$archive" "$sums"' EXIT
+    listing="$(mktemp)"
+    trap 'rm -f "$metadata" "$archive" "$sums" "$listing"' EXIT
     if [[ -z "${CONTINUUM_GITHUB_TOKEN:-}" ]]; then
       echo "::error::GitHub workflow token is required for authenticated release metadata" >&2
       exit 2
@@ -91,24 +93,33 @@ PY
     fi
     echo "OpenCode $tag: downloading the pinned release asset $asset on cache miss"
     curl -fSL --retry 3 --retry-delay 2 "https://github.com/anomalyco/opencode/releases/download/$tag/$asset" -o "$archive"
-    # Cross-check against the release's published SHA256SUMS, then require the
-    # metadata digest to agree. Both checks are identical on Linux and Darwin.
-    if ! curl -fSL --retry 3 --retry-delay 2 \
+    # Cross-check against the release's published SHA256SUMS when it exists.
+    # Historical rollback targets (for example 1.18.34/1.19.3) publish no
+    # SHA256SUMS, so the authenticated release-asset digest stays mandatory
+    # while the sums file is an extra check only when the release has one.
+    expected_sum=""
+    if curl -fSL --retry 3 --retry-delay 2 \
       --header "Authorization: Bearer $CONTINUUM_GITHUB_TOKEN" \
       --header "Accept: application/vnd.github+json" \
       "https://github.com/anomalyco/opencode/releases/download/$tag/SHA256SUMS" -o "$sums"; then
-      echo "::error::Failed to fetch OpenCode release SHA256SUMS" >&2
-      exit 1
+      expected_sum="$(awk -v name="$asset" '{n=$2; sub(/^\*/,"",n); if (n==name) {print $1; exit}}' "$sums")"
+      if [[ -z "$expected_sum" ]]; then
+        echo "::warning::OpenCode release $tag does not list $asset in SHA256SUMS; using the release-asset digest only" >&2
+      fi
+    else
+      echo "::warning::OpenCode release $tag publishes no SHA256SUMS; using the release-asset digest only" >&2
     fi
-    expected_sum="$(awk -v name="$asset" '{n=$2; sub(/^\*/,"",n); if (n==name) {print $1; exit}}' "$sums")"
     actual_sum="$(sha256_digest "$archive")"
-    if [[ -z "$expected_sum" || "$actual_sum" != "$expected_sum" || "$actual_sum" != "$digest" ]]; then
+    if [[ "$actual_sum" != "$digest" ]] || [[ -n "$expected_sum" && "$actual_sum" != "$expected_sum" ]]; then
       echo "::error::OpenCode official release asset SHA256 mismatch" >&2; exit 1;
     fi
     # Extract only the known single binary; never unpack untrusted archive paths.
+    # List the archive into a file first: piping a listing into grep -q can
+    # deliver SIGPIPE to the extractor under pipefail.
     case "$RUNNER_OS" in
-      Darwin)
-        if unzip -Z1 "$archive" | grep -qx 'opencode'; then
+      macOS)
+        unzip -Z1 "$archive" > "$listing"
+        if grep -qx 'opencode' "$listing"; then
           unzip -p "$archive" opencode > "$exe"
         else
           echo "::error::Pinned OpenCode archive does not contain expected binary" >&2
@@ -116,9 +127,10 @@ PY
         fi
         ;;
       *)
-        if tar -tzf "$archive" | grep -qx 'opencode'; then
+        tar -tzf "$archive" > "$listing"
+        if grep -qx 'opencode' "$listing"; then
           tar -xOzf "$archive" opencode > "$exe"
-        elif tar -tzf "$archive" | grep -qx './opencode'; then
+        elif grep -qx './opencode' "$listing"; then
           tar -xOzf "$archive" ./opencode > "$exe"
         else
           echo "::error::Pinned OpenCode archive does not contain expected binary" >&2

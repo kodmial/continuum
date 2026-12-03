@@ -1,5 +1,5 @@
 name: Continuum cached OpenCode and PR-Agent
-description: Verified toolchain bootstrap for ephemeral Linux and macOS GitHub-hosted runners; never caches authentication or worktrees.
+description: Verified toolchain bootstrap for ephemeral Linux GitHub-hosted runners and experimental macOS runners; never caches authentication or worktrees.
 inputs:
   components:
     description: opencode, pr-agent or both

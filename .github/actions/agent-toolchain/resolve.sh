@@ -4,7 +4,7 @@ set -euo pipefail
 manifest="$GITHUB_ACTION_PATH/toolchain.json"
 test -f "$manifest"
 case "$RUNNER_OS/$RUNNER_ARCH" in
-  Linux/X64|Linux/ARM64|Darwin/X64|Darwin/ARM64) ;;
+  Linux/X64|Linux/ARM64|macOS/X64|macOS/ARM64) ;;
   *) echo "::error::Cached Continuum toolchain is not qualified for $RUNNER_OS/$RUNNER_ARCH"; exit 2 ;;
 esac
 case "$CONTINUUM_COMPONENTS" in
