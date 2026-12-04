@@ -4109,7 +4109,8 @@ jobs:
           BASE_START_SHA="$BASELINE_BASE_SHA"
           BASELINE_SUMMARY="$(verification_python summary --evidence "$VERIFICATION_EVIDENCE_PATH")"
 
-          PROMPT="$(cat <<EOF
+          continuum_emit_issue_prompt() {
+            cat <<EOF
           Implement the authoritative task ${TASK_REPO}#${TASK_NUMBER} completely.
 
           Task URL:
@@ -4138,7 +4139,8 @@ jobs:
           - The workflow also owns .continuum-verification.json (the baseline/verifier/final evidence). Never edit, delete, or commit it.
           - Do not perform git commits, pushes, branch switches, rebases, resets, merges, or PR creation; the workflow owns Git state.
           EOF
-          )"
+          }
+          PROMPT="$(continuum_emit_issue_prompt)"
 
           # The knowledge handoff is consumer-owned: Continuum ships no protocol
           # document and no validator, so both halves of the fork's mandatory
@@ -4265,7 +4267,8 @@ jobs:
           if [[ "$VERIFIER_NEEDED" == "true" ]]; then
             printf 'implementation-complete\n' > .continuum-429-stage
             IMPLEMENTATION_DIFF_STAT="$(git diff "$BASE_START_SHA" --stat 2>/dev/null | tail -n 80 || true)"
-            VERIFIER_PROMPT="$(cat <<EOF
+            continuum_emit_verifier_prompt() {
+              cat <<EOF
           Act as the independent implementation verifier for ${TASK_REPO}#${TASK_NUMBER}. This is a verification/fix role, not another generic implementation session.
 
           Task URL:
@@ -4302,7 +4305,8 @@ jobs:
           Current implementation diff stat:
           ${IMPLEMENTATION_DIFF_STAT}
           EOF
-          )"
+            }
+            VERIFIER_PROMPT="$(continuum_emit_verifier_prompt)"
             OPENCODE_VERIFIER_LOG="$(mktemp)"
             set +e
             continuum-opencode run --auto --model "$OPENCODE_MODEL" "$VERIFIER_PROMPT" 2>&1 | tee "$OPENCODE_VERIFIER_LOG"
@@ -4634,7 +4638,8 @@ jobs:
 
           ISSUE_BODY="$(gh issue view "$QUALIFICATION_NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""')"
           ISSUE_TITLE="$(gh issue view "$QUALIFICATION_NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq '.title // ""')"
-          PROMPT="$(cat <<EOF
+          continuum_emit_qualification_prompt() {
+            cat <<EOF
           Mandatory live qualification for capability #${CAPABILITY_NUMBER} at exact main SHA ${REQUIRED_SHA}.
 
           Qualification issue: #${QUALIFICATION_NUMBER}
@@ -4657,7 +4662,8 @@ jobs:
           - No-code plus valid pass/fail evidence is a successful qualification execution. No-code without evidence fails closed and will be retried automatically.
           - Do not perform git commits, pushes, branch switches, rebases, resets, merges, or PR creation; the workflow owns Git state.
           EOF
-          )"
+          }
+          PROMPT="$(continuum_emit_qualification_prompt)"
           # kodmial/continuum#290: a tests-passed/publish-pr checkpoint carries
           # exact-SHA evidence, so the fresh run must NOT call OpenCode again
           # merely to "finish". Skip the agent and verify the trusted evidence
@@ -5268,7 +5274,8 @@ jobs:
             if [[ "$dest" == "$default_branch" ]]; then echo "::error::Continuum branch safety: refusing code push to the default branch '$dest'. Recovery resumes the same PR branch; only the PR merge operation may update the default branch." >&2; return 1; fi
           }
           continuum_assert_safe_push "$HEAD_REF" || exit 1
-          PROMPT=$(cat <<EOF
+          continuum_emit_coderabbit_prompt() {
+            cat <<EOF
           Fix every CodeRabbit review finding on pull request #${PR_NUMBER}.
 
           Context:
@@ -5294,12 +5301,14 @@ jobs:
           - If no actionable findings remain, leave the code unchanged.
           - Keep all comments and commit messages in English.
           EOF
-          )
+          }
+          PROMPT="$(continuum_emit_coderabbit_prompt)"
           if [[ -n "${UNRESOLVED_ITEMS_JSON:-}" ]]; then
             # Preserve the proven CodeRabbit batch semantics while delegating
             # all model selection, runtime, branch safety and 429 recovery to
             # this one canonical OpenCode executor.
-            PROMPT=$(cat <<EOF
+            continuum_emit_coderabbit_followup_prompt() {
+              cat <<EOF
           Fix ONLY these currently UNRESOLVED CodeRabbit findings on PR #${PR_NUMBER},
           all together in one repair pass on current branch ${HEAD_REF}.
 
@@ -5317,7 +5326,8 @@ jobs:
           Continuum owns those operations. Run platform-appropriate checks.
           Report any findings you cannot safely fix. Keep changes minimal.
           EOF
-            )
+            }
+            PROMPT="$(continuum_emit_coderabbit_followup_prompt)"
           fi
           # Snapshot the exact PR head inspected by this repair. If trusted
           # automation advances the branch while OpenCode runs, publication
@@ -5573,7 +5583,8 @@ jobs:
               Never rebase, force-push, or reset away either side.
           BLOCK
           fi
-          PROMPT=$(cat <<EOF
+          continuum_emit_merge_conflict_prompt() {
+            cat <<EOF
           Resolve the merge conflict between pull request #${PR_NUMBER} and the current main branch.
 
           Context:
@@ -5593,7 +5604,8 @@ jobs:
           - Run the relevant tests, linters, or validation after resolving the conflicts.
           - Keep all comments and commit messages in English.
           EOF
-          )
+          }
+          PROMPT="$(continuum_emit_merge_conflict_prompt)"
           OPENCODE_RUN_LOG="$(mktemp)"
           set +e
           continuum-opencode run --auto --model "$OPENCODE_MODEL" "$PROMPT" 2>&1 | tee "$OPENCODE_RUN_LOG"
@@ -5779,7 +5791,8 @@ jobs:
           fi
 
           if [[ "$TASK_CONTEXT_PRESENT" == "true" ]]; then
-            TASK_CONTEXT_BLOCK="$(cat <<EOF
+            continuum_emit_task_context_block() {
+              cat <<EOF
           Authoritative task (resolved via ${TASK_CONTEXT_SOURCE}):
           ${TASK_REPO}#${TASK_NUMBER}
           ${TASK_URL}
@@ -5790,12 +5803,14 @@ jobs:
           Task specification / Definition of Done:
           ${TASK_BODY}
           EOF
-            )"
+            }
+            TASK_CONTEXT_BLOCK="$(continuum_emit_task_context_block)"
           else
             TASK_CONTEXT_BLOCK="No authoritative task issue was resolved for this legacy PR. Do not fabricate one; constrain changes to the existing PR intent and the concrete failing validation."
           fi
 
-          PROMPT=$(cat <<EOF
+          continuum_emit_ci_fix_prompt() {
+            cat <<EOF
           Repair pull request #${PR_NUMBER} without losing the task contract.
 
           ${TASK_CONTEXT_BLOCK}
@@ -5824,7 +5839,8 @@ jobs:
             after this run. Leave fixes as working-tree changes.
           - Keep all comments and commit messages in English.
           EOF
-          )
+          }
+          PROMPT="$(continuum_emit_ci_fix_prompt)"
           OPENCODE_RUN_LOG="$(mktemp)"
           set +e
           continuum-opencode run --auto --model "$OPENCODE_MODEL" "$PROMPT" 2>&1 | tee "$OPENCODE_RUN_LOG"
