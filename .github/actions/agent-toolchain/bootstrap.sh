@@ -4,10 +4,41 @@ started="$SECONDS"
 root="$HOME/.cache/continuum/toolchains"
 mkdir -p "$root"
 all_cached=true
+# Portable SHA-256 helpers: macOS runners ship shasum but not sha256sum.
+sha256_digest() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+sha256_check() {
+  local dir base
+  dir="$(dirname "$1")"
+  base="$(basename "$1")"
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$dir" && sha256sum -c "$base" >/dev/null)
+  else
+    (cd "$dir" && shasum -a 256 -c "$base" >/dev/null)
+  fi
+}
+sha256_check_stream() {
+  # stdin carries "<hex digest>  <path>" lines.
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c -
+  else
+    shasum -a 256 -c -
+  fi
+}
+sha256_stamp() {
+  local file="$1" stamp="$2" name="$3" digest
+  digest="$(sha256_digest "$file")" || return 1
+  printf '%s  %s\n' "$digest" "$name" > "$stamp"
+}
 valid_bin() {
   local binary="$1" stamp="$2" version="$3"
   test -x "$binary" && test -f "$stamp" || return 1
-  (cd "$(dirname "$binary")" && sha256sum -c "$(basename "$stamp")" >/dev/null) || return 1
+  sha256_check "$stamp" || return 1
   local got
   got="$("$binary" --version 2>&1)" || return 1
   local safe="${version//./\\.}"
@@ -26,13 +57,17 @@ if [[ "$CONTINUUM_COMPONENTS" == opencode || "$CONTINUUM_COMPONENTS" == both ]];
     case "$RUNNER_OS/$RUNNER_ARCH" in
       Linux/X64) asset="opencode-linux-x64.tar.gz" ;;
       Linux/ARM64) asset="opencode-linux-arm64.tar.gz" ;;
+      macOS/X64) asset="opencode-darwin-x64.zip" ;;
+      macOS/ARM64) asset="opencode-darwin-arm64.zip" ;;
       *) echo "::error::Unsupported OpenCode platform" >&2; exit 2 ;;
     esac
     tag="v$CONTINUUM_OPENCODE_VERSION"
     release="https://api.github.com/repos/anomalyco/opencode/releases/tags/$tag"
     metadata="$(mktemp)"
     archive="$(mktemp)"
-    trap 'rm -f "$metadata" "$archive"' EXIT
+    sums="$(mktemp)"
+    listing="$(mktemp)"
+    trap 'rm -f "$metadata" "$archive" "$sums" "$listing"' EXIT
     if [[ -z "${CONTINUUM_GITHUB_TOKEN:-}" ]]; then
       echo "::error::GitHub workflow token is required for authenticated release metadata" >&2
       exit 2
@@ -58,18 +93,51 @@ PY
     fi
     echo "OpenCode $tag: downloading the pinned release asset $asset on cache miss"
     curl -fSL --retry 3 --retry-delay 2 "https://github.com/anomalyco/opencode/releases/download/$tag/$asset" -o "$archive"
-    echo "$digest  $archive" | sha256sum -c - >/dev/null || {
-      echo "::error::OpenCode official release asset SHA256 mismatch" >&2; exit 1;
-    }
-    # Extract only the known single binary; never unpack untrusted tar paths.
-    if tar -tzf "$archive" | grep -qx 'opencode'; then
-      tar -xOzf "$archive" opencode > "$exe"
-    elif tar -tzf "$archive" | grep -qx './opencode'; then
-      tar -xOzf "$archive" ./opencode > "$exe"
+    # Cross-check against the release's published SHA256SUMS when it exists.
+    # Historical rollback targets (for example 1.18.34/1.19.3) publish no
+    # SHA256SUMS, so the authenticated release-asset digest stays mandatory
+    # while the sums file is an extra check only when the release has one.
+    expected_sum=""
+    if curl -fSL --retry 3 --retry-delay 2 \
+      --header "Authorization: Bearer $CONTINUUM_GITHUB_TOKEN" \
+      --header "Accept: application/vnd.github+json" \
+      "https://github.com/anomalyco/opencode/releases/download/$tag/SHA256SUMS" -o "$sums"; then
+      expected_sum="$(awk -v name="$asset" '{n=$2; sub(/^\*/,"",n); if (n==name) {print $1; exit}}' "$sums")"
+      if [[ -z "$expected_sum" ]]; then
+        echo "::warning::OpenCode release $tag does not list $asset in SHA256SUMS; using the release-asset digest only" >&2
+      fi
     else
-      echo "::error::Pinned OpenCode archive does not contain expected binary" >&2
-      exit 1
+      echo "::warning::OpenCode release $tag publishes no SHA256SUMS; using the release-asset digest only" >&2
     fi
+    actual_sum="$(sha256_digest "$archive")"
+    if [[ "$actual_sum" != "$digest" ]] || [[ -n "$expected_sum" && "$actual_sum" != "$expected_sum" ]]; then
+      echo "::error::OpenCode official release asset SHA256 mismatch" >&2; exit 1;
+    fi
+    # Extract only the known single binary; never unpack untrusted archive paths.
+    # List the archive into a file first: piping a listing into grep -q can
+    # deliver SIGPIPE to the extractor under pipefail.
+    case "$RUNNER_OS" in
+      macOS)
+        unzip -Z1 "$archive" > "$listing"
+        if grep -qx 'opencode' "$listing"; then
+          unzip -p "$archive" opencode > "$exe"
+        else
+          echo "::error::Pinned OpenCode archive does not contain expected binary" >&2
+          exit 1
+        fi
+        ;;
+      *)
+        tar -tzf "$archive" > "$listing"
+        if grep -qx 'opencode' "$listing"; then
+          tar -xOzf "$archive" opencode > "$exe"
+        elif grep -qx './opencode' "$listing"; then
+          tar -xOzf "$archive" ./opencode > "$exe"
+        else
+          echo "::error::Pinned OpenCode archive does not contain expected binary" >&2
+          exit 1
+        fi
+        ;;
+    esac
     chmod 755 "$exe"
     # Match the exact release SemVer even if OpenCode 2.x prints build metadata.
     # The binary itself is already SHA256-verified against the official release.
@@ -78,8 +146,10 @@ PY
     }
     safe="${CONTINUUM_OPENCODE_VERSION//./\\.}"
     [[ "$got" =~ (^|[^0-9.])${safe}([^0-9.]|$) ]] || {
-      echo "::error::Installed OpenCode has unexpected version (expected $CONTINUUM_OPENCODE_VERSION; got ${got//
-    (cd "$location" && sha256sum opencode > opencode.sha256)
+      echo "::error::Installed OpenCode has unexpected version (expected $CONTINUUM_OPENCODE_VERSION; got $got)" >&2
+      exit 1
+    }
+    sha256_stamp "$exe" "$stamp" opencode
   fi
   echo "$location" >> "$GITHUB_PATH"
   export PATH="$location:$PATH"
@@ -117,7 +187,7 @@ PY
       exit 1
     fi
     wheel="$wheel_dir/pr_agent-$CONTINUUM_PR_AGENT_VERSION-py3-none-any.whl"
-    if [[ ! -f "$wheel" ]] || ! echo "$wheel_digest  $wheel" | sha256sum -c - >/dev/null; then
+    if [[ ! -f "$wheel" ]] || ! printf '%s  %s\n' "$wheel_digest" "$wheel" | sha256_check_stream >/dev/null 2>&1; then
       rm -rf "$wheel_dir"
       echo "::error::PR-Agent official PyPI wheel SHA256 mismatch" >&2
       exit 1
@@ -132,73 +202,7 @@ PY
     "$exe" --version 2>&1 | grep -F "$CONTINUUM_PR_AGENT_VERSION" >/dev/null || {
       echo "::error::PR-Agent installed executable version mismatch" >&2; exit 1;
     }
-    (cd "$location/bin" && sha256sum pr-agent > pr-agent.sha256)
-  fi
-  echo "$location/bin" >> "$GITHUB_PATH"
-  export PATH="$location/bin:$PATH"
-fi
-if [[ "$all_cached" == true && "$CONTINUUM_CACHED_RESTORE" == true ]]; then
-  echo 'cache_hit=true' >> "$GITHUB_OUTPUT"
-else
-  echo 'cache_hit=false' >> "$GITHUB_OUTPUT"
-fi
-printf 'Continuum toolchain ready after %ss (restored=%s; network-install=%s).\n' "$((SECONDS-started))" "$CONTINUUM_CACHED_RESTORE" "$([[ "$all_cached" == true ]] && echo no || echo yes)"
-\\n'/ })" >&2; exit 1;
-    }
-    (cd "$location" && sha256sum opencode > opencode.sha256)
-  fi
-  echo "$location" >> "$GITHUB_PATH"
-  export PATH="$location:$PATH"
-fi
-if [[ "$CONTINUUM_COMPONENTS" == pr-agent || "$CONTINUUM_COMPONENTS" == both ]]; then
-  location="$root/pr-agent/$CONTINUUM_PR_AGENT_VERSION/venv"
-  exe="$location/bin/pr-agent"
-  stamp="$location/bin/pr-agent.sha256"
-  if valid_bin "$exe" "$stamp" "$CONTINUUM_PR_AGENT_VERSION"; then
-    echo "Continuum PR-Agent verified cache hit: $CONTINUUM_PR_AGENT_VERSION"
-  else
-    all_cached=false
-    rm -rf "$location"
-    python3 -m venv "$location"
-    # The top-level release wheel is explicitly trusted by its reviewed PyPI SHA256.
-    # Overrides require a reviewed wheel hash in the checked-in action manifest.
-    wheel_digest="$(python3 - "$GITHUB_ACTION_PATH/toolchain.json" "$CONTINUUM_PR_AGENT_VERSION" <<'PY'
-import json,re,sys
-pins=json.load(open(sys.argv[1])).get("pr_agent_wheel_sha256",{})
-digest=pins.get(sys.argv[2],"")
-if not re.fullmatch(r"[0-9a-f]{64}",digest):
-    raise SystemExit("PR-Agent release wheel SHA256 not pinned for version "+sys.argv[2])
-print(digest)
-PY
-)" || {
-      echo "::error::PR-Agent wheel digest is missing or invalid for pinned version" >&2
-      exit 2
-    }
-    wheel_dir="$(mktemp -d)"
-    if ! "$location/bin/python" -m pip download --disable-pip-version-check --quiet \
-      --no-deps --only-binary=:all: --dest "$wheel_dir" \
-      "pr-agent==$CONTINUUM_PR_AGENT_VERSION"; then
-      rm -rf "$wheel_dir"
-      echo "::error::Failed to download pinned PR-Agent release wheel" >&2
-      exit 1
-    fi
-    wheel="$wheel_dir/pr_agent-$CONTINUUM_PR_AGENT_VERSION-py3-none-any.whl"
-    if [[ ! -f "$wheel" ]] || ! echo "$wheel_digest  $wheel" | sha256sum -c - >/dev/null; then
-      rm -rf "$wheel_dir"
-      echo "::error::PR-Agent official PyPI wheel SHA256 mismatch" >&2
-      exit 1
-    fi
-    # Dependencies are installed by pip after top-level wheel verification.
-    "$location/bin/python" -m pip install --disable-pip-version-check --quiet "$wheel" || {
-      rm -rf "$wheel_dir"
-      echo "::error::PR-Agent dependency installation failed" >&2
-      exit 1
-    }
-    rm -rf "$wheel_dir"
-    "$exe" --version 2>&1 | grep -F "$CONTINUUM_PR_AGENT_VERSION" >/dev/null || {
-      echo "::error::PR-Agent installed executable version mismatch" >&2; exit 1;
-    }
-    (cd "$location/bin" && sha256sum pr-agent > pr-agent.sha256)
+    sha256_stamp "$exe" "$stamp" pr-agent
   fi
   echo "$location/bin" >> "$GITHUB_PATH"
   export PATH="$location/bin:$PATH"
