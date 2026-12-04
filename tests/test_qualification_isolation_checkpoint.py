@@ -79,7 +79,10 @@ class InterruptedIssueCheckpointTests(unittest.TestCase):
     def test_autonomous_no_change_does_not_pause_for_manual_inspection(self) -> None:
         implement = step_block(self.body, "Implement issue")
         self.assertIn("PAUSE_ON_FAILURE:", implement)
-        self.assertIn('${PAUSE_ON_FAILURE,,}', implement)
+        self.assertIn(
+            """printf '%s' "$PAUSE_ON_FAILURE" | tr '[:upper:]' '[:lower:]'""",
+            implement,
+        )
         self.assertIn("autonomous mode delegates bounded retry/recovery instead of pausing", implement)
         autonomous = implement.index("autonomous mode delegates bounded retry/recovery instead of pausing")
         pause = implement.index("--add-label \"$PAUSE_LABEL\"")
