@@ -1133,7 +1133,7 @@ jobs:
           if [[ -n "$RECOVERY_CHECKPOINT_SHA" ]]; then
             [[ "$RECOVERY_CHECKPOINT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Malformed 429 checkpoint SHA."; exit 1; }
             FETCHED_SHA="$(git rev-parse FETCH_HEAD)"
-            [[ "${FETCHED_SHA,,}" == "${RECOVERY_CHECKPOINT_SHA,,}" ]] || {
+            [[ "$(printf '%s' "$FETCHED_SHA" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$RECOVERY_CHECKPOINT_SHA" | tr '[:upper:]' '[:lower:]')" ]] || {
               echo "::error::Checkpoint ref tip $FETCHED_SHA does not match recovery SHA $RECOVERY_CHECKPOINT_SHA."
               exit 1
             }
@@ -3173,7 +3173,7 @@ jobs:
                 if git fetch --no-tags origin "refs/heads/${checkpoint_ref}" --quiet 2>/dev/null; then
                   remote_tip="$(git rev-parse FETCH_HEAD 2>/dev/null || true)"
                 fi
-                if [[ "${remote_tip,,}" != "${checkpoint_sha,,}" ]] || \
+                if [[ "$(printf '%s' "$remote_tip" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$checkpoint_sha" | tr '[:upper:]' '[:lower:]')" ]] || \
                    ! git show "FETCH_HEAD:$metadata" > "$remote_metadata" 2>/dev/null || \
                    ! continuum_validate_recovery_metadata "$remote_metadata" "$operation" "$next_gen" "$stage" "$mode" "$issue_number" "$pr_number" "$base_sha" "$code_head_sha" "$current_branch" "$checkpoint_ref"; then
                   echo "::error::CONTINUUM_OPENCODE_429_RECOVERY_METADATA_FAILED operation=${operation} generation=${next_gen} stage=${stage} mode=${mode} issue=${issue_number:-} pr=${pr_number:-} salvage_ref=${checkpoint_ref} reason=pushed-checkpoint-metadata-could-not-be-verified"
@@ -3574,7 +3574,8 @@ jobs:
           # recovered PRs so drift validation still applies to them.
           RECOVER_SNAPSHOT_REF=""
           if [[ "${SNAPSHOT_VERIFIED:-}" == "true" && -n "${SNAPSHOT_SPEC:-}" && -n "${SNAPSHOT_TITLE_SHA:-}" && -n "${SNAPSHOT_BODY_SHA:-}" ]]; then
-            RECOVER_SNAPSHOT_REF="<!-- continuum-task-snapshot-ref repo=${GITHUB_REPOSITORY,,} issue=${ISSUE_NUMBER} generation=1 title-sha256=${SNAPSHOT_TITLE_SHA} body-sha256=${SNAPSHOT_BODY_SHA} spec-sha256=${SNAPSHOT_SPEC} -->"
+            RECOVER_REPO_LOWER="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+            RECOVER_SNAPSHOT_REF="<!-- continuum-task-snapshot-ref repo=${RECOVER_REPO_LOWER} issue=${ISSUE_NUMBER} generation=1 title-sha256=${SNAPSHOT_TITLE_SHA} body-sha256=${SNAPSHOT_BODY_SHA} spec-sha256=${SNAPSHOT_SPEC} -->"
           fi
           if grep -Eqi '<!--[[:space:]]*automation-qualification:' <<<"$RECOVER_ISSUE_BODY"; then
             BODY="$(printf '%s\n%s\n\nRecovered automatically after the OpenCode agent changed branches during issue #%s execution.\n\nRelates to #%s\n\nMandatory live qualification is declared on #%s; this PR must not auto-close it. The qualification gate completes it only on exact-SHA pass evidence.' "$TASK_MARKER" "$RECOVER_SNAPSHOT_REF" "$ISSUE_NUMBER" "$ISSUE_NUMBER" "$ISSUE_NUMBER")"
@@ -3702,6 +3703,8 @@ jobs:
           source "${RUNNER_TEMP:-/tmp}/continuum-429-evacuate.sh" 2>/dev/null || true
           # shellcheck disable=SC1090
           source "${RUNNER_TEMP:-/tmp}/continuum-pr-staging.sh"
+          # bash 3.2 (macOS /bin/bash) lacks the lowercase-expansion operator.
+          REPO_LOWER="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           # kodmial/continuum#302: the evacuator helper already defines
           # continuum_assert_safe_push; define it here as well so this step
           # stays fail-closed even when the helper failed to install.
@@ -3726,7 +3729,7 @@ jobs:
           fi
           [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::Missing or invalid issue number for issue mode: '${ISSUE_NUMBER}'."; exit 1; }
           [[ "$TASK_CONTEXT_PRESENT" == "true" ]] || { echo "::error::Authoritative task context was not resolved."; exit 1; }
-          [[ "${TASK_REPO,,}" == "${GITHUB_REPOSITORY,,}" && "$TASK_NUMBER" == "$ISSUE_NUMBER" ]] || {
+          [[ "$(printf '%s' "$TASK_REPO" | tr '[:upper:]' '[:lower:]')" == "$REPO_LOWER" && "$TASK_NUMBER" == "$ISSUE_NUMBER" ]] || {
             echo "::error::Resolved task context $TASK_REPO#$TASK_NUMBER does not match issue mode $GITHUB_REPOSITORY#$ISSUE_NUMBER."
             exit 1
           }
@@ -3743,7 +3746,7 @@ jobs:
           EFFECTIVE_BODY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["body"], end="")' "$SNAPSHOT_FILE")"
           FILE_SPEC="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["spec_sha256"], end="")' "$SNAPSHOT_FILE")"
           [[ "$FILE_SPEC" == "$SNAPSHOT_SPEC" ]] || { echo "::error::Task snapshot file does not match verified digests; refusing to implement."; exit 1; }
-          SNAPSHOT_REF="<!-- continuum-task-snapshot-ref repo=${GITHUB_REPOSITORY,,} issue=${ISSUE_NUMBER} generation=1 title-sha256=${SNAPSHOT_TITLE_SHA} body-sha256=${SNAPSHOT_BODY_SHA} spec-sha256=${SNAPSHOT_SPEC} -->"
+          SNAPSHOT_REF="<!-- continuum-task-snapshot-ref repo=${REPO_LOWER} issue=${ISSUE_NUMBER} generation=1 title-sha256=${SNAPSHOT_TITLE_SHA} body-sha256=${SNAPSHOT_BODY_SHA} spec-sha256=${SNAPSHOT_SPEC} -->"
 
           # kodmial/continuum#295: live-vs-pinned verification, used both
           # before the agent starts and right before PR publication, so a
@@ -3796,7 +3799,7 @@ jobs:
                   return 0
                 fi
                 rm -f "$stop_pages"
-                CONTINUUM_STOP_FILE="$stop_file" CONTINUUM_STOP_REPO="${GITHUB_REPOSITORY,,}" CONTINUUM_STOP_ISSUE="$ISSUE_NUMBER" python3 -c 'import json,os,re; path=os.environ.get("CONTINUUM_STOP_FILE") or ""; repo=(os.environ.get("CONTINUUM_STOP_REPO") or "").lower(); issue=os.environ.get("CONTINUUM_STOP_ISSUE") or ""; data=json.load(open(path,encoding="utf-8")) if path else []; data=[data] if isinstance(data,dict) else (data if isinstance(data,list) else []); pat=re.compile(r"<!--\s*continuum-task-generation-stop\s+repo=([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)\s+issue=(\d+)\s+generation=(\d+)\s+pinned-spec=([0-9a-fA-F]{64})\s+live-spec=([0-9a-fA-F]{64})\s+reason=(drift|tampered)\s*-->"); rec=re.compile(r"<!--\s*continuum-task-generation-recover\s+repo=([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)\s+issue=(\d+)\s+generation=(\d+)\s*-->"); owner=(repo.split("/")[0] if "/" in repo else ""); stops=[]; recs=[]; [((stops.append(((c.get("created_at") or ""),int(c.get("id") or 0)))) if (m and m.group(1).lower()==repo and m.group(2)==issue and m.group(3)=="1") else (recs.append(((c.get("created_at") or ""),int(c.get("id") or 0)))) if (r and r.group(1).lower()==repo and r.group(2)==issue and r.group(3)=="1") else None) for c in data if isinstance(c,dict) for u in [c.get("user") if isinstance(c.get("user"),dict) else {}] if (str(c.get("author_association") or "").upper() in ("OWNER","MEMBER","COLLABORATOR") or str(u.get("login") or "").lower() in ("github-actions[bot]",owner)) for m in [pat.search(str(c.get("body") or ""))] for r in [rec.search(str(c.get("body") or ""))]]; stops.sort(); recs.sort(); print("stopped" if (stops and not (recs and recs[-1]>stops[-1])) else "active",end="")' 2>/dev/null || echo "active"
+                CONTINUUM_STOP_FILE="$stop_file" CONTINUUM_STOP_REPO="$REPO_LOWER" CONTINUUM_STOP_ISSUE="$ISSUE_NUMBER" python3 -c 'import json,os,re; path=os.environ.get("CONTINUUM_STOP_FILE") or ""; repo=(os.environ.get("CONTINUUM_STOP_REPO") or "").lower(); issue=os.environ.get("CONTINUUM_STOP_ISSUE") or ""; data=json.load(open(path,encoding="utf-8")) if path else []; data=[data] if isinstance(data,dict) else (data if isinstance(data,list) else []); pat=re.compile(r"<!--\s*continuum-task-generation-stop\s+repo=([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)\s+issue=(\d+)\s+generation=(\d+)\s+pinned-spec=([0-9a-fA-F]{64})\s+live-spec=([0-9a-fA-F]{64})\s+reason=(drift|tampered)\s*-->"); rec=re.compile(r"<!--\s*continuum-task-generation-recover\s+repo=([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)\s+issue=(\d+)\s+generation=(\d+)\s*-->"); owner=(repo.split("/")[0] if "/" in repo else ""); stops=[]; recs=[]; [((stops.append(((c.get("created_at") or ""),int(c.get("id") or 0)))) if (m and m.group(1).lower()==repo and m.group(2)==issue and m.group(3)=="1") else (recs.append(((c.get("created_at") or ""),int(c.get("id") or 0)))) if (r and r.group(1).lower()==repo and r.group(2)==issue and r.group(3)=="1") else None) for c in data if isinstance(c,dict) for u in [c.get("user") if isinstance(c.get("user"),dict) else {}] if (str(c.get("author_association") or "").upper() in ("OWNER","MEMBER","COLLABORATOR") or str(u.get("login") or "").lower() in ("github-actions[bot]",owner)) for m in [pat.search(str(c.get("body") or ""))] for r in [rec.search(str(c.get("body") or ""))]]; stops.sort(); recs.sort(); print("stopped" if (stops and not (recs and recs[-1]>stops[-1])) else "active",end="")' 2>/dev/null || echo "active"
                 rm -f "$stop_file"
               }
               if [[ "$(continuum_trusted_stop_state)" != "stopped" ]]; then
@@ -3804,7 +3807,7 @@ jobs:
                   --body "$(printf '%s\n%s\n%s\n%s' '<!-- continuum-task-snapshot-drift -->' '⚡ **Continuum · opencode**' '<!-- continuum-origin role=continuum component=opencode -->' "Task contract drift detected before $phase: the live issue no longer matches the pinned snapshot. This generation is stopped; open a new follow-up issue with an explicit dependency instead of editing the working issue.")" >/dev/null 2>&1 || true
                 if [[ "$(continuum_trusted_stop_state)" != "stopped" ]]; then
                   gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
-                    --body "$(printf '%s\n%s\n%s\n%s' "<!-- continuum-task-generation-stop repo=${GITHUB_REPOSITORY,,} issue=${ISSUE_NUMBER} generation=1 pinned-spec=${SNAPSHOT_SPEC} live-spec=${live_spec} reason=drift -->" '⚡ **Continuum · opencode**' '<!-- continuum-origin role=continuum component=opencode -->' "Continuum terminal generation stop for ${GITHUB_REPOSITORY}#${ISSUE_NUMBER} generation 1 (drift; pinned spec ${SNAPSHOT_SPEC}, live spec ${live_spec}). This generation will not be redispatched.")" >/dev/null 2>&1 || true
+                    --body "$(printf '%s\n%s\n%s\n%s' "<!-- continuum-task-generation-stop repo=${REPO_LOWER} issue=${ISSUE_NUMBER} generation=1 pinned-spec=${SNAPSHOT_SPEC} live-spec=${live_spec} reason=drift -->" '⚡ **Continuum · opencode**' '<!-- continuum-origin role=continuum component=opencode -->' "Continuum terminal generation stop for ${GITHUB_REPOSITORY}#${ISSUE_NUMBER} generation 1 (drift; pinned spec ${SNAPSHOT_SPEC}, live spec ${live_spec}). This generation will not be redispatched.")" >/dev/null 2>&1 || true
                 fi
               fi
               echo "::error::Task contract drift detected before $phase for $GITHUB_REPOSITORY#$ISSUE_NUMBER (pinned spec $SNAPSHOT_SPEC, live spec $live_spec). Stopping; open a new follow-up issue instead of editing the working issue."
@@ -3896,7 +3899,7 @@ jobs:
                 opencode/429-checkpoint-*|opencode/infra-checkpoint-*)
                   if git fetch --no-tags origin "$RESUME_METADATA_REF" --quiet 2>/dev/null; then
                     DURABLE_CHECKPOINT_SHA="$(git rev-parse FETCH_HEAD)"
-                    if [[ "${DURABLE_CHECKPOINT_SHA,,}" == "${RESUME_CHECKPOINT_SHA,,}" ]]; then
+                    if [[ "$(printf '%s' "$DURABLE_CHECKPOINT_SHA" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$RESUME_CHECKPOINT_SHA" | tr '[:upper:]' '[:lower:]')" ]]; then
                       RESUME_CHECKPOINT_REF="$RESUME_METADATA_REF"
                       echo "Routing resume through durable checkpoint $RESUME_CHECKPOINT_REF at pinned SHA $RESUME_CHECKPOINT_SHA."
                     else
@@ -4243,7 +4246,7 @@ jobs:
               exit 0
             fi
             echo "OpenCode produced no repository changes."
-            if [[ "${PAUSE_ON_FAILURE,,}" == "false" ]]; then
+            if [[ "$(printf '%s' "$PAUSE_ON_FAILURE" | tr '[:upper:]' '[:lower:]')" == "false" ]]; then
               echo "::error::No repository changes; autonomous mode delegates bounded retry/recovery instead of pausing."
               exit 1
             fi
@@ -4626,7 +4629,7 @@ jobs:
           git fetch origin "$REQUIRED_SHA" --depth 1
           git switch --detach FETCH_HEAD
           ACTUAL_SHA="$(git rev-parse HEAD)"
-          [[ "${ACTUAL_SHA,,}" == "${REQUIRED_SHA,,}" ]] || {
+          [[ "$(printf '%s' "$ACTUAL_SHA" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$REQUIRED_SHA" | tr '[:upper:]' '[:lower:]')" ]] || {
             echo "::error::Checked out $ACTUAL_SHA instead of required $REQUIRED_SHA."
             exit 2
           }

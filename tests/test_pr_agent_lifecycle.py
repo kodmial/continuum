@@ -408,12 +408,13 @@ APPROVED_467_PRE_MERGE_OPENCODE_SHA256 = (
 APPROVED_459_469_MERGED_OPENCODE_SHA256 = (
     "46b0e0bdf21022aaaf4a62ed3d8dc8fbd64de7bd0a60e68a7fcbc6e608ee65c3"
 )
-# #496 recovery candidate: advance only the exact full-file artifact.
-# The pin includes the reviewed legacy/manual route-probe preservation and the
-# narrowed quota holds. Independent PR review and exact-HEAD validation remain
+# #496 recovery candidate, advanced by #257 so every macOS-executable shell
+# line stays within bash 3.2 (no lowercase-expansion operator). The pin still
+# covers the reviewed legacy/manual route-probe preservation and narrowed
+# quota holds. Independent PR review and exact-HEAD validation remain
 # required before merge.
 RECOVERY_496_OPENCODE_SHA256 = (
-    "1a1c00bac3370ea79ec492d6f73dbfeca51740fad3d8f20edc7a6066315ad9fb"
+    "2880b607eb528c6524430887bd1ffa6435a5dfa079448e7ac7b7157f5c64fdea"
 )
 # The prior #460 resume pin stays for audit; any further byte drift still
 # fails closed.
